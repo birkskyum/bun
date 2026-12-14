@@ -11,6 +11,7 @@
 
 #include "ZigGlobalObject.h"
 #include "NodeAsyncHooks.h"
+#include "NodeVM.h"
 
 namespace Bun {
 
@@ -141,6 +142,17 @@ JSC_DEFINE_HOST_FUNCTION(jsSetAsyncHooksSink, (JSC::JSGlobalObject * lexicalGlob
     auto* globalObject = defaultGlobalObject(lexicalGlobalObject);
     globalObject->setDiagnosticsHook(DiagnosticsHook::AsyncHooks, dynamicDowncast<JSFunction>(callFrame->argument(0)));
     return JSValue::encode(jsBoolean(Bun__VM__startEmittingAsyncHooksEvents(globalObject->bunVM())));
+}
+
+// The second subscriber replaces the direct hook with a dispatcher in the host realm.
+// Share hooks with ordinary node:vm contexts, never ShadowRealms or retired test files.
+extern "C" bool Bun__canSharePromiseHooks(JSGlobalObject* hookRealm, JSGlobalObject* promiseRealm)
+{
+    auto* host = defaultGlobalObject(hookRealm->vm());
+    auto participates = [host](JSGlobalObject* realm) {
+        return !isRetiredTestIsolationRealm(realm) && (realm == host || dynamicDowncast<NodeVMGlobalObject>(realm));
+    };
+    return participates(hookRealm) && participates(promiseRealm);
 }
 
 JSC_DEFINE_HOST_FUNCTION(jsSetPromiseHooks, (JSC::JSGlobalObject * globalObject, JSC::CallFrame* callFrame))

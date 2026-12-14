@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { bunEnv, bunExe, bunRun, tempDir } from "harness";
 import { readdirSync } from "node:fs";
 import { GCProfiler, isStringOneByteRepresentation, promiseHooks } from "node:v8";
+import { createContext, runInContext } from "node:vm";
 
 describe("v8.isStringOneByteRepresentation", () => {
   test("rejects non-string arguments", () => {
@@ -230,6 +231,44 @@ test("v8.promiseHooks sees the promises of code that was optimized before", asyn
   const promises = [resolved(1), awaits(1), constructs(1)];
   stop();
   expect(promises.map(promise => seen.has(promise))).toEqual([true, true, true]);
+});
+
+test("v8.promiseHooks keeps observing node:vm promises when a second listener joins and leaves", () => {
+  const context = createContext({});
+  const observe = runInContext("(seen) => (promise, parent) => seen.set(promise, parent)", context);
+  const vmSeen = new Map();
+  const hostSeen = new Map();
+  const stopVM = promiseHooks.onInit(observe(vmSeen));
+  const makePair = () => runInContext("(() => { const p = Promise.resolve(); return [p, p.then()] })()", context);
+  try {
+    const [first, child] = makePair();
+    expect(vmSeen.get(child)).toBe(first);
+    const stopHost = promiseHooks.onInit((promise, parent) => void hostSeen.set(promise, parent));
+    try {
+      const [second, otherChild] = makePair();
+      expect(vmSeen.get(otherChild)).toBe(second);
+      expect(hostSeen.get(otherChild)).toBe(second);
+    } finally {
+      stopHost();
+    }
+    const [third, lastChild] = makePair();
+    expect(vmSeen.get(lastChild)).toBe(third);
+    expect(hostSeen.has(lastChild)).toBe(false);
+  } finally {
+    stopVM();
+  }
+});
+
+test("v8.promiseHooks does not expose ShadowRealm promises to the host", () => {
+  const realm = new ShadowRealm();
+  let calls = 0;
+  const stop = promiseHooks.onInit(() => void calls++);
+  try {
+    realm.evaluate("void Promise.resolve()");
+  } finally {
+    stop();
+  }
+  expect(calls).toBe(0);
 });
 
 test.each(["exact", "extra parameter", "bound", "two"])(
